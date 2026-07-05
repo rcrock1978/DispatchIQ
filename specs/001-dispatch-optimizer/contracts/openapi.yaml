@@ -1,0 +1,514 @@
+openapi: 3.1.0
+info:
+  title: DispatchIQ API
+  version: 0.1.0
+  description: |
+    REST API for the DispatchIQ AI dispatch and route optimizer.
+    All endpoints are tenant-scoped via JWT `tid` claim. Endpoints handling
+    PII require authentication; override actions require Manager or TenantAdmin role.
+  contact:
+    name: DispatchIQ
+servers:
+  - url: https://api.dispatchiq.example.com/v1
+    description: Production
+  - url: http://localhost:8000/v1
+    description: Local development
+
+security:
+  - bearerAuth: []
+
+tags:
+  - name: Jobs
+  - name: Technicians
+  - name: Routes
+  - name: Dispatch
+  - name: Notifications
+  - name: Auth
+
+paths:
+  /auth/login:
+    post:
+      tags: [Auth]
+      summary: Authenticate and receive JWT
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/LoginRequest'
+      responses:
+        '200':
+          description: Tokens issued
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/TokenResponse'
+        '401': { $ref: '#/components/responses/Unauthorized' }
+
+  /jobs:
+    get:
+      tags: [Jobs]
+      summary: List jobs (tenant-scoped)
+      parameters:
+        - $ref: '#/components/parameters/StateFilter'
+        - $ref: '#/components/parameters/PageParam'
+        - $ref: '#/components/parameters/PageSizeParam'
+      responses:
+        '200':
+          description: Paged job list
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/JobPage'
+    post:
+      tags: [Jobs]
+      summary: Create a job (manual entry by dispatcher)
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/JobCreate'
+      responses:
+        '201':
+          description: Job created in `Open` state
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Job'
+
+  /jobs/{jobId}:
+    parameters:
+      - name: jobId
+        in: path
+        required: true
+        schema: { type: string, format: uuid }
+    get:
+      tags: [Jobs]
+      summary: Get a job
+      responses:
+        '200':
+          description: Job detail
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Job'
+        '404': { $ref: '#/components/responses/NotFound' }
+
+  /jobs/{jobId}/state:
+    parameters:
+      - name: jobId
+        in: path
+        required: true
+        schema: { type: string, format: uuid }
+    patch:
+      tags: [Jobs]
+      summary: Transition job lifecycle state
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/JobStateTransition'
+      responses:
+        '200':
+          description: Updated job
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Job'
+        '409':
+          description: Invalid state transition
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+
+  /technicians:
+    get:
+      tags: [Technicians]
+      summary: List technicians (tenant-scoped)
+      responses:
+        '200':
+          description: Technician list
+          content:
+            application/json:
+              schema:
+                type: array
+                items: { $ref: '#/components/schemas/Technician' }
+
+  /technicians/{technicianId}/location:
+    parameters:
+      - name: technicianId
+        in: path
+        required: true
+        schema: { type: string, format: uuid }
+    post:
+      tags: [Technicians]
+      summary: Push a location update (technician mobile)
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/LocationUpdate'
+      responses:
+        '202': { description: Accepted }
+
+  /routes:
+    get:
+      tags: [Routes]
+      summary: List routes (filterable by date/technician)
+      parameters:
+        - in: query
+          name: shift_date
+          schema: { type: string, format: date }
+        - in: query
+          name: technician_id
+          schema: { type: string, format: uuid }
+      responses:
+        '200':
+          description: Route list
+          content:
+            application/json:
+              schema:
+                type: array
+                items: { $ref: '#/components/schemas/Route' }
+
+  /routes/optimize:
+    post:
+      tags: [Routes]
+      summary: Trigger optimization for a shift (dispatcher)
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/OptimizeRequest'
+      responses:
+        '202':
+          description: Optimization job accepted
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/OptimizeAccepted'
+
+  /routes/{routeId}/revert:
+    parameters:
+      - name: routeId
+        in: path
+        required: true
+        schema: { type: string, format: uuid }
+    post:
+      tags: [Routes]
+      summary: Revert a `pending_revert` route within the 2-minute window
+      responses:
+        '200':
+          description: Route reverted to `draft`
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Route'
+        '409':
+          description: Revert window expired or route not in `pending_revert`
+
+  /dispatch/overrides:
+    post:
+      tags: [Dispatch]
+      summary: Apply an override (Manager or TenantAdmin)
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/OverrideRequest'
+      responses:
+        '201':
+          description: Override recorded
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/DispatchOverride'
+        '403':
+          description: Insufficient role
+
+  /dispatch/replan:
+    post:
+      tags: [Dispatch]
+      summary: Manually trigger a re-plan
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/ReplanRequest'
+      responses:
+        '202':
+          description: Re-plan accepted
+
+  /notifications/eta:
+    post:
+      tags: [Notifications]
+      summary: Send a manual ETA update to a customer
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/ETANotificationRequest'
+      responses:
+        '202': { description: Notification queued }
+
+components:
+  securitySchemes:
+    bearerAuth:
+      type: http
+      scheme: bearer
+      bearerFormat: JWT
+
+  parameters:
+    StateFilter:
+      in: query
+      name: state
+      schema:
+        type: string
+        enum: [Open, Assigned, EnRoute, OnSite, InProgress, Completed, Cancelled, OnHold]
+    PageParam:
+      in: query
+      name: page
+      schema: { type: integer, minimum: 1, default: 1 }
+    PageSizeParam:
+      in: query
+      name: page_size
+      schema: { type: integer, minimum: 1, maximum: 200, default: 50 }
+
+  responses:
+    Unauthorized:
+      description: Missing or invalid JWT
+      content:
+        application/json:
+          schema: { $ref: '#/components/schemas/Error' }
+    NotFound:
+      description: Resource not found in tenant scope
+      content:
+        application/json:
+          schema: { $ref: '#/components/schemas/Error' }
+
+  schemas:
+    Error:
+      type: object
+      required: [code, message]
+      properties:
+        code: { type: string }
+        message: { type: string }
+        correlation_id: { type: string, format: uuid }
+
+    LoginRequest:
+      type: object
+      required: [email, password]
+      properties:
+        email: { type: string, format: email }
+        password: { type: string, format: password }
+        mfa_code: { type: string, nullable: true }
+
+    TokenResponse:
+      type: object
+      required: [access_token, refresh_token, expires_in]
+      properties:
+        access_token: { type: string }
+        refresh_token: { type: string }
+        expires_in: { type: integer }
+
+    JobCreate:
+      type: object
+      required: [customer_id, required_skills, required_parts, location, priority]
+      properties:
+        external_ref: { type: string, nullable: true }
+        customer_id: { type: string, format: uuid }
+        required_skills:
+          type: array
+          items: { type: string }
+        required_parts:
+          type: array
+          items: { type: string }
+        location:
+          type: object
+          required: [lat, lon, address]
+          properties:
+            lat: { type: number, format: double }
+            lon: { type: number, format: double }
+            address: { type: string }
+        time_window_start: { type: string, format: date-time, nullable: true }
+        time_window_end: { type: string, format: date-time, nullable: true }
+        priority:
+          type: string
+          enum: [low, normal, high, urgent]
+
+    Job:
+      allOf:
+        - $ref: '#/components/schemas/JobCreate'
+        - type: object
+          required: [id, tenant_id, lifecycle_state, created_at, updated_at, created_by]
+          properties:
+            id: { type: string, format: uuid }
+            tenant_id: { type: string, format: uuid }
+            lifecycle_state:
+              type: string
+              enum: [Open, Assigned, EnRoute, OnSite, InProgress, Completed, Cancelled, OnHold]
+            created_at: { type: string, format: date-time }
+            updated_at: { type: string, format: date-time }
+            created_by: { type: string, format: uuid }
+
+    JobPage:
+      type: object
+      required: [items, page, page_size, total]
+      properties:
+        items:
+          type: array
+          items: { $ref: '#/components/schemas/Job' }
+        page: { type: integer }
+        page_size: { type: integer }
+        total: { type: integer }
+
+    JobStateTransition:
+      type: object
+      required: [to_state]
+      properties:
+        to_state:
+          type: string
+          enum: [Assigned, EnRoute, OnSite, InProgress, Completed, Cancelled, OnHold]
+        reason: { type: string, nullable: true }
+
+    Technician:
+      type: object
+      required: [id, tenant_id, name, skills, status, capacity_hours_per_day, overtime_threshold_hours]
+      properties:
+        id: { type: string, format: uuid }
+        tenant_id: { type: string, format: uuid }
+        name: { type: string }
+        skills:
+          type: array
+          items: { type: string }
+        home_base:
+          type: object
+          properties:
+            lat: { type: number }
+            lon: { type: number }
+        current:
+          type: object
+          nullable: true
+          properties:
+            lat: { type: number }
+            lon: { type: number }
+            timestamp: { type: string, format: date-time }
+        status:
+          type: string
+          enum: [available, on_job, off_shift, sick]
+        capacity_hours_per_day: { type: number }
+        overtime_threshold_hours: { type: number }
+
+    LocationUpdate:
+      type: object
+      required: [lat, lon, timestamp]
+      properties:
+        lat: { type: number }
+        lon: { type: number }
+        timestamp: { type: string, format: date-time }
+        accuracy_meters: { type: number, nullable: true }
+
+    Route:
+      type: object
+      required: [id, tenant_id, technician_id, shift_date, status, total_distance_meters, total_duration_seconds, optimality_gap_pct, assignments]
+      properties:
+        id: { type: string, format: uuid }
+        tenant_id: { type: string, format: uuid }
+        technician_id: { type: string, format: uuid }
+        shift_date: { type: string, format: date }
+        status:
+          type: string
+          enum: [draft, pending_revert, committed, completed]
+        total_distance_meters: { type: integer }
+        total_duration_seconds: { type: integer }
+        optimality_gap_pct: { type: number, maximum: 5.0 }
+        revert_window_expires_at: { type: string, format: date-time, nullable: true }
+        committed_at: { type: string, format: date-time, nullable: true }
+        assignments:
+          type: array
+          items: { $ref: '#/components/schemas/Assignment' }
+
+    Assignment:
+      type: object
+      required: [id, job_id, sequence_in_route, assigned_at]
+      properties:
+        id: { type: string, format: uuid }
+        job_id: { type: string, format: uuid }
+        sequence_in_route: { type: integer }
+        assigned_at: { type: string, format: date-time }
+        started_at: { type: string, format: date-time, nullable: true }
+        completed_at: { type: string, format: date-time, nullable: true }
+        is_override: { type: boolean }
+        override_reason: { type: string, nullable: true }
+
+    OptimizeRequest:
+      type: object
+      required: [shift_date]
+      properties:
+        shift_date: { type: string, format: date }
+        technician_ids:
+          type: array
+          items: { type: string, format: uuid }
+        max_solve_seconds: { type: integer, default: 30, maximum: 120 }
+
+    OptimizeAccepted:
+      type: object
+      required: [job_id, status]
+      properties:
+        job_id: { type: string, format: uuid }
+        status: { type: string, enum: [accepted, running, completed, failed] }
+
+    OverrideRequest:
+      type: object
+      required: [target_type, target_id, reason, after_state]
+      properties:
+        target_type:
+          type: string
+          enum: [assignment, route, capacity, overtime]
+        target_id: { type: string, format: uuid }
+        reason: { type: string, minLength: 10 }
+        after_state: { type: object, additionalProperties: true }
+
+    DispatchOverride:
+      allOf:
+        - $ref: '#/components/schemas/OverrideRequest'
+        - type: object
+          required: [id, tenant_id, actor_id, created_at]
+          properties:
+            id: { type: string, format: uuid }
+            tenant_id: { type: string, format: uuid }
+            actor_id: { type: string, format: uuid }
+            before_state: { type: object, additionalProperties: true }
+            created_at: { type: string, format: date-time }
+
+    ReplanRequest:
+      type: object
+      required: [trigger, affected_technician_ids]
+      properties:
+        trigger:
+          type: string
+          enum: [job_cancelled, urgent_job_received, technician_delayed, traffic_change, manual]
+        affected_technician_ids:
+          type: array
+          items: { type: string, format: uuid }
+        reason: { type: string, nullable: true }
+
+    ETANotificationRequest:
+      type: object
+      required: [job_id, new_eta]
+      properties:
+        job_id: { type: string, format: uuid }
+        new_eta: { type: string, format: date-time }
+        channels:
+          type: array
+          items:
+            type: string
+            enum: [sms, email]

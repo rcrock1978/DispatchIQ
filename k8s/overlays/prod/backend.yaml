@@ -1,0 +1,95 @@
+# T207: DispatchIQ Kubernetes manifests (production overlay).
+# This is a minimal scaffold; real values come from Kustomize or Helm in T150.
+
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: dispatchiq
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: dispatchiq-backend
+  namespace: dispatchiq
+spec:
+  replicas: 3
+  selector:
+    matchLabels:
+      app: dispatchiq-backend
+  template:
+    metadata:
+      labels:
+        app: dispatchiq-backend
+    spec:
+      containers:
+        - name: backend
+          image: dispatchiq/backend:0.1.0
+          ports:
+            - containerPort: 8000
+          env:
+            - name: DATABASE_URL
+              valueFrom:
+                secretKeyRef:
+                  name: dispatchiq-secrets
+                  key: database-url
+            - name: REDIS_URL
+              valueFrom:
+                secretKeyRef:
+                  name: dispatchiq-secrets
+                  key: redis-url
+            - name: RABBITMQ_URL
+              valueFrom:
+                secretKeyRef:
+                  name: dispatchiq-secrets
+                  key: rabbitmq-url
+          readinessProbe:
+            httpGet:
+              path: /v1/health
+              port: 8000
+            initialDelaySeconds: 5
+            periodSeconds: 10
+          livenessProbe:
+            httpGet:
+              path: /v1/health
+              port: 8000
+            initialDelaySeconds: 15
+            periodSeconds: 20
+          resources:
+            requests:
+              cpu: 250m
+              memory: 256Mi
+            limits:
+              cpu: 1000m
+              memory: 512Mi
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: dispatchiq-backend
+  namespace: dispatchiq
+spec:
+  selector:
+    app: dispatchiq-backend
+  ports:
+    - port: 80
+      targetPort: 8000
+---
+apiVersion: networking.k8s.io/v1
+kind: Ingress
+metadata:
+  name: dispatchiq-api
+  namespace: dispatchiq
+  annotations:
+    nginx.ingress.kubernetes.io/proxy-body-size: 1m
+spec:
+  rules:
+    - host: api.dispatchiq.example.com
+      http:
+        paths:
+          - path: /
+            pathType: Prefix
+            backend:
+              service:
+                name: dispatchiq-backend
+                port:
+                  number: 80

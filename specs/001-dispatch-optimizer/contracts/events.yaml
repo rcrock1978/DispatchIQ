@@ -1,0 +1,215 @@
+# RabbitMQ Event Schemas — DispatchIQ
+# Exchange: dispatchiq.events (topic)
+# Routing keys: <context>.<event>[.<sub-event>]
+
+# All events use JSON content-type. Envelope follows CloudEvents v1.0 spec.
+
+common_envelope:
+  type: object
+  required: [specversion, id, source, type, time, datacontenttype, tenant_id, correlation_id, data]
+  properties:
+    specversion: { type: string, const: "1.0" }
+    id: { type: string, format: uuid }
+    source: { type: string }     # e.g. "/dispatchiq/job_management"
+    type: { type: string }      # e.g. "com.dispatchiq.job.created.v1"
+    time: { type: string, format: date-time }
+    datacontenttype: { type: string, const: "application/json" }
+    tenant_id: { type: string, format: uuid }
+    correlation_id: { type: string, format: uuid }
+    data: { type: object }
+
+events:
+  # ---- Bounded context: Job Management ----
+  - type: "com.dispatchiq.job.created.v1"
+    routing_key: "job.created"
+    subscribers: [scheduling_routing, audit]
+    data:
+      type: object
+      required: [job_id, customer_id, required_skills, required_parts, location, priority, created_by]
+      properties:
+        job_id: { type: string, format: uuid }
+        customer_id: { type: string, format: uuid }
+        required_skills: { type: array, items: { type: string } }
+        required_parts: { type: array, items: { type: string } }
+        location:
+          type: object
+          properties:
+            lat: { type: number }
+            lon: { type: number }
+        time_window_start: { type: string, format: date-time, nullable: true }
+        time_window_end: { type: string, format: date-time, nullable: true }
+        priority: { type: string, enum: [low, normal, high, urgent] }
+        created_by: { type: string, format: uuid }
+
+  - type: "com.dispatchiq.job.cancelled.v1"
+    routing_key: "job.cancelled"
+    subscribers: [scheduling_routing, notifications, audit]
+    data:
+      type: object
+      required: [job_id, cancelled_by, reason]
+      properties:
+        job_id: { type: string, format: uuid }
+        cancelled_by: { type: string, format: uuid }
+        reason: { type: string }
+
+  - type: "com.dispatchiq.job.urgent_received.v1"
+    routing_key: "job.urgent"
+    subscribers: [scheduling_routing]
+    data:
+      type: object
+      required: [job_id, priority]
+      properties:
+        job_id: { type: string, format: uuid }
+        priority: { type: string, enum: [urgent] }
+
+  - type: "com.dispatchiq.job.state_changed.v1"
+    routing_key: "job.state_changed"
+    subscribers: [scheduling_routing, notifications, audit]
+    data:
+      type: object
+      required: [job_id, from_state, to_state, actor_id]
+      properties:
+        job_id: { type: string, format: uuid }
+        from_state: { type: string }
+        to_state: { type: string }
+        actor_id: { type: string, format: uuid }
+        reason: { type: string, nullable: true }
+
+  # ---- Bounded context: Scheduling & Routing ----
+  - type: "com.dispatchiq.route.optimization_requested.v1"
+    routing_key: "route.optimize.requested"
+    subscribers: [optimization_worker]
+    data:
+      type: object
+      required: [shift_date, trigger]
+      properties:
+        shift_date: { type: string, format: date }
+        technician_ids:
+          type: array
+          items: { type: string, format: uuid }
+        trigger: { type: string, enum: [scheduled, urgent_job, disruption, manual, override] }
+        max_solve_seconds: { type: integer, default: 30 }
+
+  - type: "com.dispatchiq.route.optimized.v1"
+    routing_key: "route.optimized"
+    subscribers: [dispatch, notifications, audit]
+    data:
+      type: object
+      required: [route_id, technician_id, shift_date, status, total_distance_meters, total_duration_seconds, optimality_gap_pct]
+      properties:
+        route_id: { type: string, format: uuid }
+        technician_id: { type: string, format: uuid }
+        shift_date: { type: string, format: date }
+        status: { type: string, enum: [draft, pending_revert, committed] }
+        total_distance_meters: { type: integer }
+        total_duration_seconds: { type: integer }
+        optimality_gap_pct: { type: number }
+        revert_window_expires_at: { type: string, format: date-time, nullable: true }
+        assignments:
+          type: array
+          items:
+            type: object
+            properties:
+              job_id: { type: string, format: uuid }
+              sequence: { type: integer }
+              eta: { type: string, format: date-time }
+
+  - type: "com.dispatchiq.route.reverted.v1"
+    routing_key: "route.reverted"
+    subscribers: [scheduling_routing, audit]
+    data:
+      type: object
+      required: [route_id, reverted_by, reason]
+      properties:
+        route_id: { type: string, format: uuid }
+        reverted_by: { type: string, format: uuid }
+        reason: { type: string }
+
+  - type: "com.dispatchiq.technician.delayed.v1"
+    routing_key: "technician.delayed"
+    subscribers: [scheduling_routing, notifications]
+    data:
+      type: object
+      required: [technician_id, delay_minutes]
+      properties:
+        technician_id: { type: string, format: uuid }
+        delay_minutes: { type: integer }
+        reported_at: { type: string, format: date-time }
+
+  - type: "com.dispatchiq.technician.location_updated.v1"
+    routing_key: "technician.location"
+    subscribers: [scheduling_routing]
+    data:
+      type: object
+      required: [technician_id, lat, lon, timestamp]
+      properties:
+        technician_id: { type: string, format: uuid }
+        lat: { type: number }
+        lon: { type: number }
+        timestamp: { type: string, format: date-time }
+
+  - type: "com.dispatchiq.eta.recalculated.v1"
+    routing_key: "eta.recalculated"
+    subscribers: [notifications, audit]
+    data:
+      type: object
+      required: [job_id, customer_id, new_eta, old_eta, threshold_exceeded]
+      properties:
+        job_id: { type: string, format: uuid }
+        customer_id: { type: string, format: uuid }
+        new_eta: { type: string, format: date-time }
+        old_eta: { type: string, format: date-time }
+        threshold_exceeded: { type: boolean }
+
+  # ---- Bounded context: Dispatch ----
+  - type: "com.dispatchiq.override.applied.v1"
+    routing_key: "dispatch.override"
+    subscribers: [audit, scheduling_routing]
+    data:
+      type: object
+      required: [override_id, actor_id, target_type, target_id, reason]
+      properties:
+        override_id: { type: string, format: uuid }
+        actor_id: { type: string, format: uuid }
+        target_type: { type: string, enum: [assignment, route, capacity, overtime] }
+        target_id: { type: string, format: uuid }
+        reason: { type: string }
+
+  # ---- Bounded context: Notifications ----
+  - type: "com.dispatchiq.notification.requested.v1"
+    routing_key: "notification.requested"
+    subscribers: [notification_worker]
+    data:
+      type: object
+      required: [customer_id, job_id, channels, template, payload]
+      properties:
+        customer_id: { type: string, format: uuid }
+        job_id: { type: string, format: uuid }
+        channels:
+          type: array
+          items: { type: string, enum: [sms, email] }
+        template: { type: string }   # e.g. "eta_update"
+        payload: { type: object, additionalProperties: true }
+
+  - type: "com.dispatchiq.notification.sent.v1"
+    routing_key: "notification.sent"
+    subscribers: [audit]
+    data:
+      type: object
+      required: [notification_id, channel, provider_message_id]
+      properties:
+        notification_id: { type: string, format: uuid }
+        channel: { type: string, enum: [sms, email] }
+        provider_message_id: { type: string }
+
+  - type: "com.dispatchiq.notification.failed.v1"
+    routing_key: "notification.failed"
+    subscribers: [audit, alert]
+    data:
+      type: object
+      required: [notification_id, channel, error_code, retry_count]
+      properties:
+        notification_id: { type: string, format: uuid }
+        channel: { type: string, enum: [sms, email] }
+        error_code: { type: string }
+        retry_count: { type: integer }

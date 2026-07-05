@@ -1,0 +1,150 @@
+# Inbound Webhook Contracts — DispatchIQ
+# DispatchIQ exposes a webhook receiver at POST /v1/webhooks/{source} for partner integrations.
+# All webhooks are authenticated via HMAC-SHA256 signature in the X-DispatchIQ-Signature header.
+# Idempotency via X-Idempotency-Key header (required, deduped for 24h).
+
+common_request_headers:
+  - name: X-DispatchIQ-Signature
+    in: header
+    required: true
+    description: HMAC-SHA256 of the request body using the tenant's webhook secret
+    schema: { type: string }
+  - name: X-Idempotency-Key
+    in: header
+    required: true
+    schema: { type: string, format: uuid }
+  - name: X-Tenant-Id
+    in: header
+    required: true
+    schema: { type: string, format: uuid }
+  - name: X-Correlation-Id
+    in: header
+    required: false
+    schema: { type: string, format: uuid }
+
+webhooks:
+  # ---- Parts availability (IR-003) ----
+  - source: parts
+    path: /v1/webhooks/parts/availability
+    description: |
+      Push-based update of parts availability from the external inventory system.
+      DispatchIQ uses this to keep an internal cache; it never writes back.
+    requestBody:
+      required: true
+      content:
+        application/json:
+          schema:
+            type: object
+            required: [parts]
+            properties:
+              parts:
+                type: array
+                items:
+                  type: object
+                  required: [sku, quantity_available, location]
+                  properties:
+                    sku: { type: string }
+                    quantity_available: { type: integer, minimum: 0 }
+                    location: { type: string }
+                    expected_restock_at: { type: string, format: date-time, nullable: true }
+    responses:
+      '202': { description: Accepted }
+      '401': { description: Invalid signature }
+      '409': { description: Duplicate idempotency key with different body }
+
+  # ---- CRM job intake (IR-004) ----
+  - source: crm
+    path: /v1/webhooks/crm/jobs
+    description: External CRM creates a job in DispatchIQ.
+    requestBody:
+      required: true
+      content:
+        application/json:
+          schema:
+            type: object
+            required: [external_ref, customer, required_skills, required_parts, location, priority]
+            properties:
+              external_ref: { type: string }
+              customer:
+                type: object
+                required: [name, phone, address]
+                properties:
+                  name: { type: string }
+                  phone: { type: string }
+                  email: { type: string, nullable: true }
+                  address: { type: string }
+              required_skills:
+                type: array
+                items: { type: string }
+              required_parts:
+                type: array
+                items: { type: string }
+              location:
+                type: object
+                properties:
+                  lat: { type: number }
+                  lon: { type: number }
+                  address: { type: string }
+              time_window_start: { type: string, format: date-time, nullable: true }
+              time_window_end: { type: string, format: date-time, nullable: true }
+              priority:
+                type: string
+                enum: [low, normal, high, urgent]
+    responses:
+      '201':
+        description: Job created
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                job_id: { type: string, format: uuid }
+                external_ref: { type: string }
+
+  # ---- Customer reply (SMS / email inbound) ----
+  - source: twilio
+    path: /v1/webhooks/twilio/sms/inbound
+    description: Inbound SMS from a customer (e.g., "running late", reschedule).
+    requestBody:
+      required: true
+      content:
+        application/x-www-form-urlencoded:
+          schema:
+            type: object
+            required: [From, Body, MessageSid]
+            properties:
+              From: { type: string }   # customer phone
+              Body: { type: string }
+              MessageSid: { type: string }
+    responses:
+      '200':
+        description: TwiML response (acknowledge, optionally auto-respond)
+        content:
+          text/xml:
+            schema: { type: string }
+
+  # ---- Mapbox status (down/up notifications, optional) ----
+  - source: mapbox
+    path: /v1/webhooks/mapbox/status
+    description: Optional: Mapbox status notifications (degraded/operational).
+    requestBody:
+      required: true
+      content:
+        application/json:
+          schema:
+            type: object
+            required: [status, region]
+            properties:
+              status: { type: string, enum: [operational, degraded, outage] }
+              region: { type: string }
+              started_at: { type: string, format: date-time }
+    responses:
+      '202': { description: Accepted }
+
+signature_verification:
+  algorithm: HMAC-SHA256
+  header: X-DispatchIQ-Signature
+  format: "sha256=<hex>"
+  payload: raw request body bytes
+  secret: per-tenant webhook secret stored in Kubernetes secrets; rotated quarterly
+  clock_skew_tolerance_seconds: 300
